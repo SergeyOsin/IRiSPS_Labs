@@ -1,0 +1,32 @@
+services:
+  control-node:
+    build:
+      context: .
+      dockerfile: ssh.dockerfile
+    container_name: control-node
+    ports:
+      - "2222:22"  
+    networks:
+      - app-network
+      - closed-network
+    depends_on:
+      - mongo
+
+  mongo:
+    image: mongo:7
+    container_name: mongo
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - closed-network  
+
+networks:
+  app-network:
+    driver: bridge
+  
+  closed-network:
+    driver: bridge
+    internal: true  
+
+volumes:
+  mongo_data:
