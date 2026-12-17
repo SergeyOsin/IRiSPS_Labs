@@ -1,0 +1,19 @@
+plugin: community.docker.docker_containers
+docker_host: unix:///var/run/docker.sock
+connection_type: ssh
+default_ip: 127.0.0.1
+verbose_output: false
+strict: true
+compose:
+  ansible_user: "'student'"
+  ansible_ssh_private_key_file: "'~/.ssh/ansible'"
+  ansible_python_interpreter: "'/usr/bin/python3'"
+filters:
+  - include: >-
+      docker_config.Labels['com.docker.compose.project'] | default('') == 'lab4'
+      and docker_config.Labels['ansible.managed'] | default('') == 'true'
+      and docker_state.Running
+  - exclude: true
+keyed_groups:
+  - prefix: service
+    key: docker_config.Labels['com.docker.compose.service']
