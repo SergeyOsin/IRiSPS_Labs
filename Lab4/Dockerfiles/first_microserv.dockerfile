@@ -9,18 +9,11 @@ RUN dotnet restore "FoodSelectionAPI/FoodSelection.csproj"
 
 COPY ["./FoodSelectionAPI/", "FoodSelectionAPI/"]
 WORKDIR "/src/FoodSelectionAPI"
-RUN dotnet build "./FoodSelection.csproj" -c release -o /first_microserv/build
-
-
-FROM build
-WORKDIR "/src/FoodSelectionAPI"
-RUN dotnet build "./FoodSelection.csproj" -c release -o /first_microserv/build
-
+RUN dotnet build "./FoodSelection.csproj" -c Release -o /first_microserv/build
 
 FROM build AS publish
 WORKDIR "/src/FoodSelectionAPI"
-RUN dotnet publish "./FoodSelection.csproj" -c release -o /first_microserv/publish
-
+RUN dotnet publish "./FoodSelection.csproj" -c Release -o /first_microserv/publish
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0
 WORKDIR /api-first
@@ -28,4 +21,14 @@ COPY --from=publish /first_microserv/publish .
 EXPOSE 8080
 ENV ASPNETCORE_URLS=http://+:8080
 ENV ASPNETCORE_ENVIRONMENT=Production
-ENTRYPOINT ["dotnet", "FoodSelection.dll"]
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssh-server python3 iproute2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -s /bin/bash student \
+    && echo "student:student" | chpasswd \
+    && install -d -m 700 -o student -g student /home/student/.ssh
+
+EXPOSE 22
+ENTRYPOINT ["/bin/sh", "-c", "mkdir -p /run/sshd && ssh-keygen -A && /usr/sbin/sshd && exec runuser -u student -- dotnet FoodSelection.dll"]

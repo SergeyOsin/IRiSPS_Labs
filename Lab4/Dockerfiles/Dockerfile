@@ -20,10 +20,10 @@ USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openssh-server python3 iproute2 \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd -m -s /bin/bash apigatewayuser \
-    && echo "apigatewayuser:apigatewayuser" | chpasswd \
-    && install -d -m 700 -o apigatewayuser -g apigatewayuser /home/apigatewayuser/.ssh
+    && useradd -m -s /bin/bash student \
+    && echo "student:student" | chpasswd \
+    && install -d -m 700 -o student -g student /home/student/.ssh
 
 EXPOSE 22
 ENV ASPNETCORE_URLS=http://+:8080
-ENTRYPOINT ["/bin/sh", "-c", "mkdir -p /run/sshd && ssh-keygen -A && /usr/sbin/sshd && exec runuser -u app -- dotnet ApiGateway.dll"]
+ENTRYPOINT ["/bin/sh", "-c", "mkdir -p /run/sshd && ssh-keygen -A && /usr/sbin/sshd && exec runuser -u student -- dotnet ApiGateway.dll"]
