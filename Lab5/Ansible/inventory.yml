@@ -1,0 +1,60 @@
+all:
+  children:
+    databases:
+      hosts:
+        mongodb:
+          ansible_host: 127.0.0.1
+          ansible_connection: local
+          db_type: mongodb
+          db_port: 27017
+          db_name: FoodDB1
+          container_name: food-mongo
+          db_collections:
+            - name: Foods
+              indexes:
+                - keys:
+                    Name: 1
+                  options:
+                    unique: false
+                    background: true
+                - keys:
+                    Category: 1
+                  options:
+                    unique: false
+                    background: true
+            - name: Orders
+              indexes:
+                - keys:
+                    UserId: 1
+                    CreatedAt: -1
+                  options:
+                    unique: false
+                    background: true
+    message_brokers:
+      hosts:
+        kafka:
+          ansible_host: 127.0.0.1
+          ansible_connection: local
+          broker_type: kafka
+          broker_port: 9092
+          bootstrap_servers: "localhost:9092"
+          container_name: kafka
+          topics:
+            - name: food-events
+              partitions: 3
+              replication_factor: 1
+              config:
+                retention.ms: "604800000"
+                cleanup.policy: "delete"
+            - name: user-events
+              partitions: 2
+              replication_factor: 1
+              config:
+                retention.ms: "604800000"
+                cleanup.policy: "compact"
+            - name: order-notifications
+              partitions: 1
+              replication_factor: 1
+              config:
+                retention.ms: "86400000"
+                cleanup.policy: "delete"
