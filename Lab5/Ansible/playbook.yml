@@ -1,0 +1,24 @@
+- name: Инициализация MongoDB и Kafka
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  tasks:
+    - name: Генерация универсального скрипта инициализации
+      template:
+        src: templates/init_infrastructure.sh.j2
+        dest: /tmp/init_infrastructure.sh
+        mode: '0755'
+
+    - name: Запуск скрипта инициализации
+      command: bash /tmp/init_infrastructure.sh
+      register: init_result
+      changed_when: "'создан' in init_result.stdout"
+
+    - name: Вывод результата
+      debug:
+        var: init_result.stdout_lines
+
+    - name: Удаление временного скрипта
+      file:
+        path: /tmp/init_infrastructure.sh
+        state: absent

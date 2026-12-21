@@ -1,0 +1,10 @@
+mongodb_timeout: 30
+kafka_timeout: 30
+
+
+kafka_topics_script: "/opt/kafka/bin/kafka-topics.sh"
+mongo_shell: "mongosh"
+
+check_existence: true
+
+temp_dir: "/tmp/ansible_init"
