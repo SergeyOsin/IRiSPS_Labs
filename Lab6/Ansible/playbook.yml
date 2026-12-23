@@ -1,0 +1,56 @@
+- name: Инициализация MongoDB и Kafka с оптимизацией
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  vars:
+    vault_key_path: "~/.secure_keys/encryption_key.txt"
+
+  tasks:
+    - name: Получение актуального кода из Git-репозитория
+      ansible.builtin.git:
+        repo: git@github.com:SergeyOsIn/IRiSPS_Labs.git
+        dest: /tmp/IRiSPS_Labs
+        version: main
+        update: yes
+        accept_hostkey: yes
+      delegate_to: localhost
+      become: false
+      register: git_pull_result
+
+    - name: Валидация секретов (Ansible Vault)
+      command: "ansible-vault view group_vars/secrets.yml --vault-id main@{{ vault_key_path }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: no
+
+    - name: Валидация конфигурации Docker Compose
+      command: "docker-compose -f docker-compose.yml config"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: no
+
+    - name: Генерация универсального скрипта инициализации
+      template:
+        src: templates/init_infrastructure.sh.j2
+        dest: /tmp/init_infrastructure.sh
+        mode: '0755'
+      when: git_pull_result.changed
+
+    - name: Запуск скрипта инициализации (Тяжелая задача)
+      command: bash /tmp/init_infrastructure.sh
+      register: init_result
+      changed_when: "'создан' in init_result.stdout"
+      when: git_pull_result.changed
+
+    - name: Вывод результата инициализации
+      debug:
+        var: init_result.stdout_lines
+      when: git_pull_result.changed
+
+    - name: Удаление временного скрипта
+      file:
+        path: /tmp/init_infrastructure.sh
+        state: absent
+      when: git_pull_result.changed
