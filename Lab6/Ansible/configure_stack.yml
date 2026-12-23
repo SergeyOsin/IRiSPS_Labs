@@ -1,0 +1,170 @@
+---
+- name: Развёртывание и инициализация инфраструктуры данных
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+  vars:
+    temp_dir: "/tmp/ansible_init_{{ ansible_facts['date_time']['epoch'] }}"
+    mongo_container: food-mongo
+    kafka_container: kafka
+
+  tasks:
+    - name: Проверка доступности Docker
+      command: docker version --format "OK"
+      register: docker_check
+      changed_when: false
+      failed_when: docker_check.rc != 0
+
+    - name: Создание временной директории для генерируемых скриптов
+      ansible.builtin.file:
+        path: "{{ temp_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Проверка состояния контейнера MongoDB
+      ansible.builtin.command: docker inspect -f '{{ "{{" }}.State.Running{{ "}}" }}' {{ mongo_container }}
+      register: mongo_running
+      changed_when: false
+      failed_when: mongo_running.rc != 0
+
+    - name: Проверка состояния контейнера Kafka
+      ansible.builtin.command: docker inspect -f '{{ "{{" }}.State.Running{{ "}}" }}' {{ kafka_container }}
+      register: kafka_running
+      changed_when: false
+      failed_when: kafka_running.rc != 0
+
+    - name: Проверка, что MongoDB запущен
+      ansible.builtin.assert:
+        that:
+          - mongo_running.stdout == "true"
+        fail_msg: "Контейнер {{ mongo_container }} не запущен. Выполните docker compose up -d"
+        success_msg: "Контейнер {{ mongo_container }} работает"
+
+    - name: Проверка, что Kafka запущен
+      ansible.builtin.assert:
+        that:
+          - kafka_running.stdout == "true"
+        fail_msg: "Контейнер {{ kafka_container }} не запущен. Выполните docker compose up -d"
+        success_msg: "Контейнер {{ kafka_container }} работает"
+
+    - name: Генерация универсального скрипта инициализации из шаблона
+      ansible.builtin.template:
+        src: templates/init_infrastructure.sh.j2
+        dest: "{{ temp_dir }}/init_infrastructure.sh"
+        mode: '0755'
+      register: template_result
+
+    - name: Вывод информации о сгенерированном скрипте
+      ansible.builtin.debug:
+        msg: "Скрипт сгенерирован: {{ template_result.dest }}, размер: {{ template_result.stat.size | default('N/A') }} байт"
+      when: template_result is changed
+
+    - name: Извлечение параметров MongoDB из инвентаря
+      ansible.builtin.set_fact:
+        mongo_db_name: "{{ hostvars['mongodb']['db_name'] }}"
+
+    - name: Копирование JS-скрипта инициализации в контейнер MongoDB
+      ansible.builtin.command: docker cp {{ temp_dir }}/init_infrastructure.sh {{ mongo_container }}:/tmp/init_infrastructure.sh
+      register: cp_mongo
+      changed_when: false
+      failed_when: cp_mongo.rc != 0
+
+    - name: Выполнение инициализации MongoDB
+      ansible.builtin.command: >
+        docker exec {{ mongo_container }} mongosh {{ mongo_db_name }} --eval "
+          {% for collection in hostvars['mongodb']['db_collections'] %}
+          if (!db.getCollectionNames().includes('{{ collection.name }}')) {
+            db.createCollection('{{ collection.name }}');
+            print('Collection {{ collection.name }} created');
+          } else {
+            print('Collection {{ collection.name }} exists');
+          }
+          {% endfor %}
+          {% for collection in hostvars['mongodb']['db_collections'] %}
+          {% for index in collection.indexes %}
+          try {
+            const spec = {{ index['keys'] | to_json }};
+            const opts = {{ index['options'] | to_json }};
+            const name = Object.keys(spec).map(k => k + '_' + spec[k]).join('_');
+            const exists = db.{{ collection.name }}.getIndexes().some(i => i.name === name);
+            if (!exists) { db.{{ collection.name }}.createIndex(spec, opts); print('Index ' + name + ' created'); }
+            else { print('Index ' + name + ' exists'); }
+          } catch(e) { print('Error: ' + e.message); }
+          {% endfor %}
+          {% endfor %}
+        "
+      register: mongo_init_result
+      changed_when: "'created' in mongo_init_result.stdout"
+      failed_when: mongo_init_result.rc != 0
+
+    - name: Вывод результата инициализации MongoDB
+      ansible.builtin.debug:
+        var: mongo_init_result.stdout_lines
+      when: mongo_init_result is changed
+
+    - name: Извлечение параметров Kafka из инвентаря
+      ansible.builtin.set_fact:
+        kafka_bootstrap: "{{ hostvars['kafka']['bootstrap_servers'] }}"
+        kafka_script: "/opt/kafka/bin/kafka-topics.sh"
+
+    - name: Получение списка существующих топиков Kafka
+      ansible.builtin.command: docker exec {{ kafka_container }} {{ kafka_script }} --bootstrap-server {{ kafka_bootstrap }} --list
+      register: existing_topics
+      changed_when: false
+      failed_when: existing_topics.rc != 0
+
+    - name: Создание топиков Kafka
+      ansible.builtin.command: >
+        docker exec {{ kafka_container }} {{ kafka_script }}
+        --bootstrap-server {{ kafka_bootstrap }}
+        --create --topic {{ item.name }}
+        --partitions {{ item.partitions }}
+        --replication-factor {{ item.replication_factor }}
+        {% for key, value in item.config.items() %}
+        --config {{ key }}={{ value }}
+        {% endfor %}
+      loop: "{{ hostvars['kafka']['topics'] }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: item.name not in existing_topics.stdout_lines
+      register: kafka_init_result
+      changed_when: kafka_init_result.rc == 0
+      failed_when: kafka_init_result.rc != 0
+
+    - name: Вывод результата создания топиков Kafka
+      ansible.builtin.debug:
+        msg: "Создан топик: {{ item.item.name }}"
+      loop: "{{ kafka_init_result.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item is changed
+
+    - name: Проверка созданных индексов MongoDB
+      ansible.builtin.command: >
+        docker exec {{ mongo_container }} mongosh {{ mongo_db_name }} --eval "
+          {% for collection in hostvars['mongodb']['db_collections'] %}
+          print('Collection {{ collection.name }}:');
+          printjson(db.{{ collection.name }}.getIndexes());
+          {% endfor %}
+        "
+      register: mongo_verify
+      changed_when: false
+
+    - name: Вывод списка индексов MongoDB
+      ansible.builtin.debug:
+        var: mongo_verify.stdout_lines
+
+    - name: Проверка списка топиков Kafka
+      ansible.builtin.command: docker exec {{ kafka_container }} {{ kafka_script }} --bootstrap-server {{ kafka_bootstrap }} --list
+      register: kafka_verify
+      changed_when: false
+
+    - name: Вывод списка топиков Kafka
+      ansible.builtin.debug:
+        var: kafka_verify.stdout_lines
+
+    - name: Удаление временной директории
+      ansible.builtin.file:
+        path: "{{ temp_dir }}"
+        state: absent
+      changed_when: true

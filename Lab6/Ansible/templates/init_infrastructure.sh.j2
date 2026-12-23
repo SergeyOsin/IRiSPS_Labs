@@ -1,0 +1,98 @@
+#!/bin/bash
+
+TEMP_DIR="/tmp/ansible_init_$(date +%s)"
+mkdir -p "$TEMP_DIR"
+
+{% for host in groups['databases'] %}
+DB_HOST="{{ hostvars[host]['ansible_host'] }}"
+DB_PORT="{{ hostvars[host]['db_port'] }}"
+DB_NAME="{{ hostvars[host]['db_name'] }}"
+CONTAINER="{{ hostvars[host]['container_name'] }}"
+
+cat > "$TEMP_DIR/{{ host }}_init.js" << 'MONGO_EOF'
+const dbName = "{{ hostvars[host]['db_name'] }}";
+const db = db.getSiblingDB(dbName);
+
+print("Инициализация базы данных: " + dbName);
+
+{% for collection in hostvars[host]['db_collections'] %}
+print("\nОбработка коллекции: {{ collection.name }}");
+
+{% for index in collection.indexes %}
+try {
+    const indexSpec = {{ index['keys'] | to_json }};
+    const indexOptions = {{ index['options'] | to_json }};
+    const indexName = Object.keys(indexSpec).map(k => k + "_" + indexSpec[k]).join("_");
+    const existingIndexes = db.{{ collection.name }}.getIndexes();
+    const indexExists = existingIndexes.some(idx => idx.name === indexName);
+
+    if (indexExists) {
+        print("  Индекс " + indexName + " уже существует");
+    } else {
+        db.{{ collection.name }}.createIndex(indexSpec, indexOptions);
+        print("  Индекс " + indexName + " создан");
+    }
+} catch (error) {
+    print("  Ошибка: " + error.message);
+}
+{% endfor %}
+{% endfor %}
+
+print("\nИнициализация " + dbName + " завершена");
+MONGO_EOF
+
+docker cp "$TEMP_DIR/{{ host }}_init.js" "$CONTAINER":/tmp/init.js
+docker exec "$CONTAINER" mongosh /tmp/init.js
+
+{% endfor %}
+
+{% for host in groups['message_brokers'] %}
+BOOTSTRAP="{{ hostvars[host]['bootstrap_servers'] }}"
+CONTAINER="{{ hostvars[host]['container_name'] }}"
+KAFKA_SCRIPT="/opt/kafka/bin/kafka-topics.sh"
+
+cat > "$TEMP_DIR/{{ host }}_init.sh" << 'KAFKA_EOF'
+#!/bin/bash
+KAFKA_TOPICS="{{ hostvars[host]['kafka_topics_script'] }}"
+BOOTSTRAP_SERVERS="{{ hostvars[host]['bootstrap_servers'] }}"
+
+echo "Инициализация Kafka: $BOOTSTRAP_SERVERS"
+
+{% for topic in hostvars[host]['topics'] %}
+echo -e "\nОбработка топика: {{ topic.name }}"
+
+if $KAFKA_TOPICS --bootstrap-server $BOOTSTRAP_SERVERS --list | grep -q "^{{ topic.name }}$"; then
+    echo "  Топик {{ topic.name }} уже существует"
+else
+    echo "  Создание топика {{ topic.name }}..."
+    CONFIG_PARAMS=""
+    {% for key, value in topic.config.items() %}
+    CONFIG_PARAMS="$CONFIG_PARAMS --config {{ key }}={{ value }}"
+    {% endfor %}
+
+    $KAFKA_TOPICS --bootstrap-server $BOOTSTRAP_SERVERS \
+        --create \
+        --topic {{ topic.name }} \
+        --partitions {{ topic.partitions }} \
+        --replication-factor {{ topic.replication_factor }} \
+        $CONFIG_PARAMS
+
+    if [ $? -eq 0 ]; then
+        echo "  Топик {{ topic.name }} создан"
+    else
+        echo "  Ошибка при создании топика {{ topic.name }}"
+    fi
+fi
+{% endfor %}
+
+echo -e "\nСписок топиков:"
+$KAFKA_TOPICS --bootstrap-server $BOOTSTRAP_SERVERS --list
+KAFKA_EOF
+
+docker cp "$TEMP_DIR/{{ host }}_init.sh" "$CONTAINER":/tmp/init.sh
+docker exec "$CONTAINER" bash /tmp/init.sh
+
+{% endfor %}
+
+rm -rf "$TEMP_DIR"
+echo "Инициализация инфраструктуры завершена"

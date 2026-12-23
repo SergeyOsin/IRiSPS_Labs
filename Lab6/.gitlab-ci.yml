@@ -1,0 +1,53 @@
+stages:
+  - test
+  - quality
+  - build
+  - deploy
+
+run_tests:
+  stage: test
+  image: python:3.10-slim
+  script:
+    - cd FoodSelectionAPITests
+    - pip install pytest requests
+    - pytest . -v
+  allow_failure: false
+
+sonarqube_analysis:
+  stage: quality
+  image: sonarsource/sonar-scanner-cli:latest
+  script:
+    - >
+      sonar-scanner
+      -Dsonar.projectKey=Lab6_Microservices
+      -Dsonar.sources=.
+      -Dsonar.host.url=$SONAR_HOST_URL
+      -Dsonar.login=$SONAR_TOKEN
+  allow_failure: true
+
+build_docker_images:
+  stage: build
+  image: docker:latest
+  services:
+    - docker:dind
+  script:
+    - docker-compose -f docker-compose.yml build
+  only:
+    - main
+
+deploy_with_ansible:
+  stage: deploy
+  image: python:3.10-slim
+  before_script:
+    - apt-get update && apt-get install -y sshpass openssh-client
+    - pip install ansible
+  script:
+    - cd Ansible
+    - >
+      ansible-playbook -i inventory.yml playbook.yml
+      --vault-id main@~/.secure_keys/encryption_key.txt
+  environment:
+    name: production
+  only:
+    - main
+EOF
