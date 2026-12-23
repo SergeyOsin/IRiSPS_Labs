@@ -18,14 +18,20 @@
       register: git_pull_result
 
     - name: Валидация секретов (Ansible Vault)
-      command: "ansible-vault view group_vars/secrets.yml --vault-id main@{{ vault_key_path }}"
-      delegate_to: localhost
-      become: false
-      changed_when: false
-      check_mode: no
+      ansible.builtin.include_vars:
+        file: group_vars/secrets.yml
+        name: vault_secrets
+
+    - name: Проверка расшифровки секретов
+      ansible.builtin.assert:
+        that:
+          - vault_secrets.db_password is defined
+          - vault_secrets.oauth2_client_secret is defined
+          - vault_secrets.jwt_signing_key is defined
+        success_msg: "Все секреты успешно расшифрованы"
 
     - name: Валидация конфигурации Docker Compose
-      command: "docker-compose -f docker-compose.yml config"
+      command: "docker-compose -f ../docker-compose.yml config"
       delegate_to: localhost
       become: false
       changed_when: false
