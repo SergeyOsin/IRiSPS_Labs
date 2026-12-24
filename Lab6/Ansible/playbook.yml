@@ -1,14 +1,13 @@
-- name: Инициализация MongoDB и Kafka с оптимизацией
+---
+- name: CI/CD конвейер с GitOps и анализом качества кода
   hosts: localhost
   connection: local
   gather_facts: no
-  vars:
-    vault_key_path: "~/.secure_keys/encryption_key.txt"
 
   tasks:
     - name: Получение актуального кода из Git-репозитория
       ansible.builtin.git:
-        repo: git@github.com:SergeyOsIn/IRiSPS_Labs.git
+        repo: git@github.com:SergeyOsin/IRiSPS_Labs.git
         dest: /tmp/IRiSPS_Labs
         version: main
         update: yes
@@ -35,28 +34,76 @@
       delegate_to: localhost
       become: false
       changed_when: false
-      check_mode: no
 
-    - name: Генерация универсального скрипта инициализации
+    - name: CI - Запуск автоматических тестов
+      command: python3 -m pytest . -v
+      args:
+        chdir: /tmp/IRiSPS_Labs/Lab6/FoodSelectionAPITests
+      register: test_result
+      changed_when: false
+      failed_when: test_result.rc != 0
+      when: git_pull_result.changed
+
+    - name: CI - Вывод результатов тестирования
+      debug:
+        var: test_result.stdout_lines
+      when: git_pull_result.changed and test_result is defined
+
+    - name: CI - Анализ качества кода через SonarQube Scanner
+      command: >
+        docker run --rm
+        -v /tmp/IRiSPS_Labs/Lab6:/usr/src
+        -w /usr/src
+        sonarsource/sonar-scanner-cli:latest
+        -Dsonar.projectKey=Lab6_Microservices
+        -Dsonar.sources=.
+        -Dsonar.host.url=http://localhost:9000
+        -Dsonar.login=admin
+      register: sonar_result
+      changed_when: sonar_result.rc == 0
+      failed_when: sonar_result.rc != 0
+      when: git_pull_result.changed
+
+    - name: CI - Вывод результатов анализа SonarQube
+      debug:
+        msg: "SonarQube анализ завершён с кодом возврата {{ sonar_result.rc }}"
+      when: git_pull_result.changed and sonar_result is defined
+
+    - name: CD - Сборка Docker-образов
+      command: docker-compose -f ../docker-compose.yml build
+      args:
+        chdir: /tmp/IRiSPS_Labs/Lab6
+      register: build_result
+      changed_when: "'Successfully built' in build_result.stdout"
+      failed_when: build_result.rc != 0
+      when: git_pull_result.changed
+
+    - name: CD - Генерация универсального скрипта инициализации
       template:
         src: templates/init_infrastructure.sh.j2
         dest: /tmp/init_infrastructure.sh
         mode: '0755'
       when: git_pull_result.changed
 
-    - name: Запуск скрипта инициализации (Тяжелая задача)
+    - name: CD - Запуск скрипта инициализации (Тяжелая задача)
       command: bash /tmp/init_infrastructure.sh
       register: init_result
       changed_when: "'создан' in init_result.stdout"
+      failed_when: "'Ошибка' in init_result.stdout and 'уже существует' not in init_result.stdout"
       when: git_pull_result.changed
 
-    - name: Вывод результата инициализации
+    - name: CD - Вывод результата инициализации
       debug:
         var: init_result.stdout_lines
-      when: git_pull_result.changed
+      when: git_pull_result.changed and init_result is defined
 
     - name: Удаление временного скрипта
       file:
         path: /tmp/init_infrastructure.sh
         state: absent
       when: git_pull_result.changed
+
+    - name: Итоговая сводка конвейера
+      debug:
+        msg: |
+          CI/CD конвейер завершён.
