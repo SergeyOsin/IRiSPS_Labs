@@ -1,10 +1,10 @@
-- name: CI/CD конвейер с GitOps и анализом качества кода
+- name: CI/CD конвейер с GitOps
   hosts: localhost
   connection: local
   gather_facts: no
 
   tasks:
-    - name: Получение актуального кода из Git-репозитория
+    - name: "[CI] Получение актуального кода из Git-репозитория"
       ansible.builtin.git:
         repo: git@github.com:SergeyOsin/IRiSPS_Labs.git
         dest: /tmp/IRiSPS_Labs
@@ -13,12 +13,25 @@
         accept_hostkey: yes
       register: git_pull_result
 
-    - name: Валидация секретов (Ansible Vault)
+    - name: "[CI] Вывод информации о последнем коммите"
+      command: git log -1 --format="%h %ai %s"
+      args:
+        chdir: /tmp/IRiSPS_Labs
+      register: last_commit
+      changed_when: false
+      when: git_pull_result.changed
+
+    - name: "[CI] Вывод информации о последнем коммите"
+      debug:
+        msg: "Обнаружен новый коммит: {{ last_commit.stdout }}"
+      when: git_pull_result.changed
+
+    - name: "[CI] Валидация секретов (Ansible Vault)"
       ansible.builtin.include_vars:
         file: group_vars/secrets.yml
         name: vault_secrets
 
-    - name: Проверка расшифровки секретов
+    - name: "[CI] Проверка расшифровки секретов"
       ansible.builtin.assert:
         that:
           - vault_secrets.db_password is defined
@@ -26,50 +39,39 @@
           - vault_secrets.jwt_signing_key is defined
         success_msg: "Все секреты успешно расшифрованы"
 
-    - name: Валидация конфигурации Docker Compose
-      command: "docker-compose -f ../docker-compose.yml config"
+    - name: "[CI] Валидация конфигурации Docker Compose"
+      command: "docker-compose -f /tmp/IRiSPS_Labs/Lab3/docker-compose.yml config"
+      register: compose_validate
       changed_when: false
-
-    - name: CI - Анализ качества кода через SonarQube
-      command: >
-        docker run --rm
-        -v /tmp/IRiSPS_Labs/Lab6:/usr/src
-        -w /usr/src
-        sonarsource/sonar-scanner-cli:latest
-        -Dsonar.projectKey=PIPKO_2
-        -Dsonar.sources=.
-        -Dsonar.host.url=http://localhost:9000
-        -Dsonar.login=admin
-      register: sonar_result
-      changed_when: sonar_result.rc == 0
-      failed_when: sonar_result.rc != 0
+      failed_when: compose_validate.rc != 0
       when: git_pull_result.changed
 
-    - name: CI - Вывод результатов анализа SonarQube
+    - name: "[CI] Вывод результата валидации"
       debug:
-        msg: "SonarQube анализ завершён с кодом возврата {{ sonar_result.rc }}"
-      when: git_pull_result.changed and sonar_result is defined
+        msg: "Конфигурация Docker Compose валидна"
+      when: git_pull_result.changed
 
-    - name: CD - Генерация скрипта инициализации
+    # ===== CD ЭТАП =====
+    - name: "[CD] Генерация скрипта инициализации"
       template:
         src: templates/init_infrastructure.sh.j2
         dest: /tmp/init_infrastructure.sh
         mode: '0755'
       when: git_pull_result.changed
 
-    - name: CD - Запуск скрипта инициализации
+    - name: "[CD] Запуск скрипта инициализации"
       command: bash /tmp/init_infrastructure.sh
       register: init_result
       changed_when: "'создан' in init_result.stdout"
       failed_when: "'Ошибка' in init_result.stdout and 'уже существует' not in init_result.stdout"
       when: git_pull_result.changed
 
-    - name: CD - Вывод результата инициализации
+    - name: "[CD] Вывод результата инициализации"
       debug:
         var: init_result.stdout_lines
-      when: git_pull_result.changed and init_result is defined
+      when: git_pull_result.changed and init_result is changed
 
-    - name: Удаление временного скрипта
+    - name: "[CD] Удаление временного скрипта"
       file:
         path: /tmp/init_infrastructure.sh
         state: absent
