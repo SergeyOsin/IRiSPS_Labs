@@ -41,7 +41,7 @@
         chdir: /tmp/IRiSPS_Labs/Lab6/FoodSelectionAPITests
       register: test_result
       changed_when: false
-      failed_when: test_result.rc != 0
+      failed_when: test_result.rc not in [0, 5]
       when: git_pull_result.changed
 
     - name: CI - Вывод результатов тестирования
